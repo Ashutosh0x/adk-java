@@ -16,6 +16,7 @@
 
 package com.google.adk.sessions;
 
+import com.google.adk.events.Event;
 import com.google.common.collect.ImmutableList;
 import com.google.genai.types.Blob;
 import com.google.genai.types.Content;
@@ -30,6 +31,32 @@ import org.jspecify.annotations.Nullable;
 public final class SessionUtils {
 
   public SessionUtils() {}
+
+  /**
+   * Returns true if an event with the same id is already present in {@code session.events()}.
+   *
+   * <p>Used to deduplicate {@code appendEvent} calls when the same event flows through multiple
+   * append points (e.g. {@code BaseLlmFlow.run} for a transferred sub-agent and the parent flow, or
+   * {@code BaseLlmFlow.run} and {@code Runner}).
+   */
+  public static boolean isEventAlreadyAppended(Session session, Event event) {
+    String eventId = event.id();
+    if (eventId == null) {
+      return false;
+    }
+    List<Event> events = session.events();
+    if (events == null || events.isEmpty()) {
+      return false;
+    }
+    synchronized (events) {
+      for (Event existing : events) {
+        if (eventId.equals(existing.id())) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   /** Base64-encodes inline blobs in content. */
   public static Content encodeContent(Content content) {

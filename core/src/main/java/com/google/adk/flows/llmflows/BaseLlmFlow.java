@@ -37,6 +37,7 @@ import com.google.adk.models.LlmCallsLimitExceededException;
 import com.google.adk.models.LlmRegistry;
 import com.google.adk.models.LlmRequest;
 import com.google.adk.models.LlmResponse;
+import com.google.adk.sessions.SessionUtils;
 import com.google.adk.telemetry.Tracing;
 import com.google.adk.tools.BaseTool;
 import com.google.adk.tools.BaseToolset;
@@ -503,7 +504,30 @@ public abstract class BaseLlmFlow implements BaseFlow {
 
   private Flowable<Event> run(
       Context spanContext, InvocationContext invocationContext, int stepsCompleted) {
-    Flowable<Event> currentStepEvents = runOneStep(spanContext, invocationContext).cache();
+    // Persist each event to the session synchronously within the step so that the next step does
+    // not start before the previous step's events have been appended. Without this, the deferred
+    // continuation (concatWith below) subscribes synchronously on runOneStep's upstream onComplete
+    // signal, which can race with the downstream consumer's appendEvent calls in Runner.
+    //
+    // The Runner-side appendEvent still runs and deduplicates this event by id, so plugin
+    // onEventCallback and non-LlmAgent paths are unaffected.
+    //
+    // Events emitted by a transferred sub-agent's nested BaseLlmFlow.run() have already been
+    // appended by that nested flow, so skip them here to avoid duplicates. Deduplication is done
+    // by event id against the session's existing events.
+    Flowable<Event> currentStepEvents =
+        runOneStep(spanContext, invocationContext)
+            .concatMap(
+                event -> {
+                  if (SessionUtils.isEventAlreadyAppended(invocationContext.session(), event)) {
+                    return Flowable.just(event);
+                  }
+                  return invocationContext
+                      .sessionService()
+                      .appendEvent(invocationContext.session(), event)
+                      .toFlowable();
+                })
+            .cache();
     if (stepsCompleted + 1 >= maxSteps) {
       logger.debug("Ending flow execution because max steps reached.");
       return currentStepEvents;
